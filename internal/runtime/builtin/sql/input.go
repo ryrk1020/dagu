@@ -246,8 +246,8 @@ func (r *JSONLReader) ReadHeader() ([]string, error) {
 		return nil, fmt.Errorf("empty first line in JSONL")
 	}
 
-	var obj map[string]any
-	if err := json.Unmarshal([]byte(line), &obj); err != nil {
+	obj, err := parseJSONLObject(line)
+	if err != nil {
 		return nil, fmt.Errorf("failed to parse JSONL header line: %w", err)
 	}
 
@@ -296,8 +296,8 @@ func (r *JSONLReader) ReadRow() ([]any, error) {
 		// Skip empty lines and continue loop
 	}
 
-	var obj map[string]any
-	if err := json.Unmarshal([]byte(line), &obj); err != nil {
+	obj, err := parseJSONLObject(line)
+	if err != nil {
 		return nil, fmt.Errorf("failed to parse JSONL row: %w", err)
 	}
 
@@ -324,6 +324,59 @@ func (r *JSONLReader) ReadRow() ([]any, error) {
 // Close is a no-op for JSONLReader.
 func (r *JSONLReader) Close() error {
 	return nil
+}
+
+// parseJSONLObject decodes a line holding one JSON object. An integer becomes
+// an int64, which keeps every digit and reaches a text column without a decimal
+// point. Any other number becomes a float64.
+func parseJSONLObject(line string) (map[string]any, error) {
+	decoder := json.NewDecoder(strings.NewReader(line))
+	decoder.UseNumber()
+	var obj map[string]any
+	if err := decoder.Decode(&obj); err != nil {
+		if errors.Is(err, io.EOF) {
+			// The line holds only spaces. ReadRow keeps io.EOF for the end of the input.
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, err
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("unexpected data after the JSON object")
+	}
+	if _, err := convertJSONNumbers(obj); err != nil {
+		return nil, err
+	}
+	return obj, nil
+}
+
+// convertJSONNumbers replaces each json.Number in v with an int64, or with a
+// float64 when it is not an integer in the int64 range. Maps and slices are
+// converted in place.
+func convertJSONNumbers(v any) (any, error) {
+	switch v := v.(type) {
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			return n, nil
+		}
+		return v.Float64()
+	case map[string]any:
+		for key, item := range v {
+			converted, err := convertJSONNumbers(item)
+			if err != nil {
+				return nil, err
+			}
+			v[key] = converted
+		}
+	case []any:
+		for i, item := range v {
+			converted, err := convertJSONNumbers(item)
+			if err != nil {
+				return nil, err
+			}
+			v[i] = converted
+		}
+	}
+	return v, nil
 }
 
 // extractSortedKeys extracts keys from a map and returns them in sorted order.

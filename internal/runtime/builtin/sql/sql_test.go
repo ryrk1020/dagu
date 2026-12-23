@@ -1204,6 +1204,39 @@ func TestSQLiteExecutor_ImportJSONL(t *testing.T) {
 	assert.Contains(t, stderr.String(), `"rows_imported":2`)
 }
 
+func TestSQLiteExecutor_ImportJSONLIntegers(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+
+	jsonlPath := filepath.Join(tmpDir, "orders.jsonl")
+	jsonlContent := `{"id":1234567890123456789,"ref":1234567890123456789,"zip":12345,"price":9.5}` + "\n"
+	require.NoError(t, os.WriteFile(jsonlPath, []byte(jsonlContent), 0o644))
+
+	dbPath := filepath.Join(tmpDir, "test.db")
+	run := func(config map[string]any, script string) string {
+		t.Helper()
+		config["dsn"] = dbPath
+		exec, err := newSQLiteExecutor(t, ctx, ir.Step{
+			Name:           "step",
+			ExecutorConfig: ir.ExecutorConfig{Type: "sqlite", Config: config},
+			Script:         script,
+		})
+		require.NoError(t, err)
+		var stdout bytes.Buffer
+		exec.SetStdout(&stdout)
+		require.NoError(t, exec.Run(ctx))
+		return stdout.String()
+	}
+
+	run(map[string]any{}, "CREATE TABLE orders (id INTEGER PRIMARY KEY, ref TEXT, zip TEXT, price REAL);")
+	run(map[string]any{"import": map[string]any{"input_file": jsonlPath, "table": "orders"}}, "")
+	got := run(map[string]any{"output_format": "csv"}, "SELECT id, ref, zip, price FROM orders;")
+
+	assert.Equal(t, "1234567890123456789,1234567890123456789,12345,9.5\n", got)
+}
+
 func TestSQLiteExecutor_ImportWithTransaction(t *testing.T) {
 	t.Parallel()
 

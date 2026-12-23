@@ -341,14 +341,14 @@ func TestJSONLReader_BasicRead(t *testing.T) {
 	row1, err := reader.ReadRow()
 	require.NoError(t, err)
 	assert.Equal(t, "Alice", row1[0])
-	assert.Equal(t, float64(30), row1[1]) // JSON numbers are float64
+	assert.Equal(t, int64(30), row1[1]) // JSON integers are int64
 	assert.Equal(t, "NYC", row1[2])
 
 	// Read second row
 	row2, err := reader.ReadRow()
 	require.NoError(t, err)
 	assert.Equal(t, "Bob", row2[0])
-	assert.Equal(t, float64(25), row2[1])
+	assert.Equal(t, int64(25), row2[1])
 	assert.Equal(t, "LA", row2[2])
 
 	// EOF
@@ -479,7 +479,7 @@ func TestJSONLReader_AutoDetectColumns(t *testing.T) {
 		}
 	}
 	assert.Equal(t, "Alice", nameVal)
-	assert.Equal(t, float64(30), ageVal)
+	assert.Equal(t, int64(30), ageVal)
 
 	// Second row
 	row2, err := reader.ReadRow()
@@ -493,11 +493,41 @@ func TestJSONLReader_AutoDetectColumns(t *testing.T) {
 		}
 	}
 	assert.Equal(t, "Bob", nameVal)
-	assert.Equal(t, float64(25), ageVal)
+	assert.Equal(t, int64(25), ageVal)
 
 	// EOF
 	_, err = reader.ReadRow()
 	assert.Equal(t, io.EOF, err)
+}
+
+func TestJSONLReader_Numbers(t *testing.T) {
+	t.Parallel()
+	line := `{"big":1234567890123456789,"exp":1e3,"float":1.5,"huge":12345678901234567890,` +
+		`"list":[1234567890123456789,2.0],"object":{"id":1234567890123456789},"text":"007","whole":3.0}` + "\n"
+	want := []any{
+		int64(1234567890123456789), float64(1000), 1.5, float64(12345678901234567890),
+		[]any{int64(1234567890123456789), float64(2)}, map[string]any{"id": int64(1234567890123456789)}, "007", float64(3),
+	}
+
+	// The first row is read by ReadHeader and the second by ReadRow.
+	reader := NewJSONLReader(strings.NewReader(line+line), InputOptions{})
+	_, err := reader.ReadHeader()
+	require.NoError(t, err)
+	for range 2 {
+		row, err := reader.ReadRow()
+		require.NoError(t, err)
+		assert.Equal(t, want, row)
+	}
+}
+
+func TestJSONLReader_RejectsLine(t *testing.T) {
+	t.Parallel()
+	for _, line := range []string{" ", `{"id":1} {"id":2}`, `{"id":1e400}`, `[1]`} {
+		reader := NewJSONLReader(strings.NewReader(line+"\n"), InputOptions{Columns: []string{"id"}})
+		_, err := reader.ReadRow()
+		require.Error(t, err, line)
+		assert.NotErrorIs(t, err, io.EOF, line) // io.EOF would mean the end of the input
+	}
 }
 
 func TestJSONLReader_EmptyInput(t *testing.T) {
